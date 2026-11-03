@@ -2,12 +2,12 @@
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { allowAllAccess } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
 import {
-  createWaterfallRequest, PendingQuestion, planReviewOf, type QuestionComposerProps, type QuestionWait,
+  createWaterfallRequest, PendingQuestion, planReviewOf, type PlanReview, type QuestionComposerProps, type QuestionWait,
 } from '../src/client/contract/slots.ts'
 import { createQuestionDraftStore } from '../src/client/draft-store.ts'
 import { QuestionComposer } from '../src/client/QuestionComposer.tsx'
@@ -232,19 +232,69 @@ describe('PlanReviewPanel', () => {
   it('passes distinct pending request identities to the preview action for unlogged reviews', () => {
     const rendered = vi.fn<(key: string, owner: unknown) => void>()
     const renderSlot: QuestionComposerProps['renderSlot'] = (key, owner) => { rendered(key, owner); return null }
+    const previewOwner = () => rendered.mock.calls
+      .filter(([key]) => key === 'conversation.plan-review.actions')
+      .at(-1)?.[1]
     const first = wait()
     const second = wait()
     const view = render(<QuestionComposer matched={first.carrier} {...kit} renderSlot={renderSlot} />)
-    expect(rendered).toHaveBeenLastCalledWith('conversation.plan-review.actions', {
+    expect(previewOwner()).toEqual({
       review: planReviewOf(first.carrier.questions), requestKey: first.carrier.key,
     })
     view.rerender(<QuestionComposer matched={second.carrier} {...kit} renderSlot={renderSlot} />)
-    expect(rendered).toHaveBeenLastCalledWith('conversation.plan-review.actions', {
+    expect(previewOwner()).toEqual({
       review: planReviewOf(second.carrier.questions), requestKey: second.carrier.key,
     })
     expect(first.carrier.key).not.toBe(second.carrier.key)
     expect(first.answer).not.toHaveBeenCalled()
     expect(second.answer).not.toHaveBeenCalled()
+  })
+
+  it('renders the execution-model slot and locks both decisions while a selection is unsettled', () => {
+    const rendered = vi.fn<(key: string, owner: unknown) => void>()
+    const renderSlot: QuestionComposerProps['renderSlot'] = (key, owner) => {
+      rendered(key, owner)
+      return key === 'conversation.plan-review.model' ? <span data-testid="model-seat" /> : null
+    }
+    const { carrier, answer, cancel } = wait()
+    render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+
+    const modelCall = rendered.mock.calls
+      .filter(([key]) => key === 'conversation.plan-review.model')
+      .at(-1)
+    expect(modelCall?.[0]).toBe('conversation.plan-review.model')
+    const owner = modelCall?.[1] as {
+      review: PlanReview
+      requestKey: string
+      onPendingChange: (pending: boolean) => void
+    }
+    expect(owner.review).toEqual(planReviewOf(carrier.questions))
+    expect(owner.requestKey).toBe(carrier.key)
+    expect(owner.onPendingChange).toBeTypeOf('function')
+    expect(screen.getByTestId('model-seat')).toBeTruthy()
+
+    act(() => { owner.onPendingChange(true) })
+    expect(screen.getByRole('button', { name: zh['plan.approve'] }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('button', { name: zh['plan.discuss'] }).hasAttribute('disabled')).toBe(true)
+
+    act(() => { owner.onPendingChange(false) })
+    expect(screen.getByRole('button', { name: zh['plan.approve'] }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: zh['plan.approve'] }))
+    expect(answer).toHaveBeenCalledWith(decision('Approve'))
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('leaves the execution-model slot off a recorded review', () => {
+    const rendered = vi.fn<(key: string, owner: unknown) => void>()
+    const renderSlot: QuestionComposerProps['renderSlot'] = (key, owner) => {
+      rendered(key, owner)
+      return null
+    }
+    const recorded = new PendingQuestion(SID, questions(), undefined, undefined, [
+      { id: 'plan-review', selected: ['Approve'] },
+    ])
+    render(<QuestionComposer matched={recorded} {...kit} renderSlot={renderSlot} />)
+    expect(rendered.mock.calls.map(([key]) => key)).not.toContain('conversation.plan-review.model')
   })
   it('shows the plan title and summary above two review actions', () => {
     const { carrier } = wait()

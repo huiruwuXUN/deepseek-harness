@@ -20,6 +20,7 @@ import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import type { CommandContribution, PopupSelectSpec, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 import type { ModelSelectInjected } from '../src/client/slots.ts'
+import type { PlanReviewModelInjected } from '../src/client/PlanReviewModel.tsx'
 import { apply, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
 
@@ -125,11 +126,25 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
     inject: ((sessionId: SessionId) => ModelSelectInjected) | undefined
     locale: string | undefined
   }>()
+  const planSeats = new Map<string, {
+    inject: ((sessionId: SessionId) => PlanReviewModelInjected) | undefined
+    locale: string | undefined
+  }>()
   ctx.provide('slots', {
     inject(_name: string, callback: () => () => void) { return callback() },
-    register(options: { name: string; locale?: string; inject?: (sessionId: SessionId) => ModelSelectInjected }) {
-      seats.set(options.name, { inject: options.inject, locale: options.locale })
-      return () => { seats.delete(options.name) }
+    register(options: { name: string; locale?: string; inject?: (sessionId: SessionId) => object }) {
+      if (options.name === 'conversation.plan-review.model') {
+        planSeats.set(options.name, {
+          inject: options.inject as ((sessionId: SessionId) => PlanReviewModelInjected) | undefined,
+          locale: options.locale,
+        })
+      } else {
+        seats.set(options.name, {
+          inject: options.inject as ((sessionId: SessionId) => ModelSelectInjected) | undefined,
+          locale: options.locale,
+        })
+      }
+      return () => { seats.delete(options.name); planSeats.delete(options.name) }
     },
   })
   const localeRuntime = new LocaleRuntime(ctx)
@@ -189,6 +204,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
       return ui
     },
     seat: () => seats.get('conversation.input.model')!,
+    planSeat: () => planSeats.get('conversation.plan-review.model')!,
     hostCurrent: () => selected,
     rejectSelection: () => {
       selectionFailure = new RemoteError('session/writer-held', 'writer held', { sessionId: sid('owned') })
@@ -225,6 +241,28 @@ describe('ui-model-selection dual entry', () => {
     expect(b.seat().inject).toBeTypeOf('function')
     // Copy rides the standard locale seat.
     expect(b.seat().locale).toBe('model')
+  })
+
+  it('registers the plan-review control over the same per-session directory', async () => {
+    const b = await bench()
+    expect(b.planSeat().locale).toBe('model')
+    b.mint('reviewed')
+    const face = b.planSeat().inject!(sid('reviewed'))
+    expect(face.available).toBe(true)
+    expect(face.hooks.directory).toBe(b.ctx.modelDirectories.directoryFor(sid('reviewed')).store)
+    expect(await face.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro' }))
+      .toEqual({ ok: true, value: undefined })
+    expect(b.hostCurrent()).toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
+    expect(b.seat().inject!(sid('reviewed')).directory.getSnapshot().current)
+      .toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
+    b.address(sid('reviewed'))
+    const addressed = b.planSeat().inject!(sid('reviewed'))
+    expect(addressed.available).toBe(false)
+    // Addressed subagent Sessions expose no selection or catalog load.
+    const loads = b.calls.models
+    addressed.load()
+    expect(b.calls.models).toBe(loads)
+    await expect(addressed.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })).resolves.toBeUndefined()
   })
 
   it.each([['zh', '新'], ['en', 'New']] as const)('resolves seat badge text for the active %s locale', async (locale, expected) => {

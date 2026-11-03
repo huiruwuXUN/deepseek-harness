@@ -19,6 +19,21 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Actions for the exact plan under review; approval remains with the question composer. */
     'conversation.plan-review.actions': { kind: 'list'; scope: 'session'; owner: { review: PlanReview; requestKey: PendingQuestion['key'] } }
+    /**
+     * Model the approved plan would run on, rendered beside the review decision.
+     * A contribution selects through its own domain and reports an in-flight
+     * selection so the panel keeps approval disabled until it settles.
+     */
+    'conversation.plan-review.model': {
+      kind: 'list'
+      scope: 'session'
+      owner: {
+        review: PlanReview
+        requestKey: PendingQuestion['key']
+        /** Whether a model selection this slot started is still unsettled. */
+        onPendingChange: (pending: boolean) => void
+      }
+    }
   }
 }
 
@@ -568,7 +583,7 @@ export type QuestionWait = PendingQuestion
 export type QuestionComposerProps =
   PropsRuntime<'conversation.composer'>
   & PropsStore<ReturnType<typeof createQuestionDraftStore>>
-  & PropsRenderSlots<'conversation.plan-review.actions'>
+  & PropsRenderSlots<'conversation.plan-review.actions' | 'conversation.plan-review.model'>
   & InjectFace<{ keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined } }>
   & { matched: QuestionWait }
   & PropsLocale<'question'>

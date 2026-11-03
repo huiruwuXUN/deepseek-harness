@@ -4,5 +4,6 @@
   - heading "Add --greeting flag to CLI" [level=3]
   - paragraph: Locate the CLI entry point (e.g., cli.py, main.go, index.js etc.) and find the argument parser definition (argparse, click, cobra, yargs, or similar).
   - status
+  - 'button "Model: DeepSeek-V4-Flash"'
   - button "Request changes"
   - button "Approve"

@@ -1,14 +1,15 @@
 /**
- * Model selection plugin, browser half — TWO entries over ONE per-session
+ * Model selection plugin, browser half — THREE entries over ONE per-session
  * directory owned by ModelDirectoryResolver (`ctx.modelDirectories`). The /model popupSelect
- * contribution and the composer's named `conversation.input.model` seat share
+ * contribution, the composer's named `conversation.input.model` seat, and the
+ * plan review's `conversation.plan-review.model` control share
  * one Host-generation `session/modelCatalog` catalog, combine it with the Session's
  * durable model-selection projection, and submit through `session.selectModel`.
- * A switch made in either entry is what the other shows next. Failures
+ * A switch made in any entry is what the others show next. Failures
  * ride each entry's own retry surface (popup shell error/retry; seat menu
- * inline error) without forking the state. Addressed subagent sessions expose
- * neither entry because those Agent-bound RPCs would activate persisted
- * history outside the direct-parent continuation path.
+ * inline error; plan review toast) without forking the state. Addressed
+ * subagent sessions expose none of them because those Agent-bound RPCs would
+ * activate persisted history outside the direct-parent continuation path.
  */
 // Type-only: the carrier types, the forwarded Host-event face and the ctx.remote merge.
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -17,6 +18,8 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { CommandUiContract, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 // Type-only: pulls the ui-conversation SlotMap merge (the input.model seat).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+// Type-only: pulls the question package's SlotMap merge (the plan-review model seat).
+import type {} from '@deepseek-ai/dsh-client-ui-user-questions/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -27,6 +30,7 @@ import type { ModelDirectoryState } from './directory.ts'
 import { ModelDirectoryResolver } from './service.ts'
 import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
+import { PlanReviewModel, type PlanReviewModelInjected } from './PlanReviewModel.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type ModelKey } from './locales.ts'
 import { orderModelProviders } from './provider-order.ts'
 
@@ -38,7 +42,7 @@ export type { ModelKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    /** The model selection surfaces' copy (/model popup + composer seat). */
+    /** The model selection surfaces' copy (/model popup, composer seat, plan review). */
     model: ModelKey
   }
 }
@@ -174,6 +178,7 @@ export function apply(ctx: ClientContext): void {
       locale: NS,
       children: {
         'conversation.input.model.label': { kind: 'single', scope: 'session', inline: true },
+        'conversation.input.model.options': { kind: 'list', scope: 'session' },
       },
       inject: (sessionId): ModelSelectInjected => {
         const directory = models.directoryFor(sessionId)
@@ -191,5 +196,32 @@ export function apply(ctx: ClientContext): void {
         }
       },
     }, ModelSelect))
+  })
+
+  // Entry 3: the plan review's execution-model control, again over the SAME
+  // directory: the approved plan runs on whatever this Session has selected by
+  // then. Declared by ui-user-questions on its plan-review card.
+  ctx.inject(['slots', 'modelDirectories'], (scope: ClientContext) => {
+    const models = scope.modelDirectories
+    const sessions = scope.sessions
+    scope.slots.inject('conversation.plan-review.model', () => scope.slots.register({
+      name: 'conversation.plan-review.model',
+      id: '@deepseek-ai/dsh-client-ui-model-selection',
+      locale: NS,
+      inject: (sessionId): PlanReviewModelInjected => {
+        const directory = models.directoryFor(sessionId)
+        const available = sessions.subagentAddress(sessionId) === undefined
+        return {
+          available,
+          load: () => {
+            if (available) directory.load().catch(() => { /* surfaced on the store */ })
+          },
+          select: (selection: ModelSelection) => available
+            ? directory.select(selection)
+            : Promise.resolve(undefined),
+          hooks: { directory: directory.store },
+        }
+      },
+    }, PlanReviewModel))
   })
 }

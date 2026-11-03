@@ -387,7 +387,10 @@ export function apply(ctx: ClientContext): void {
       locale: NS,
       store: questionDraftStore,
       inject: () => ({ keyedHooks: { questionCard: (key: string) => cards.source(key) } }),
-      children: { 'conversation.plan-review.actions': { kind: 'list', scope: 'session' } },
+      children: {
+        'conversation.plan-review.actions': { kind: 'list', scope: 'session' },
+        'conversation.plan-review.model': { kind: 'list', scope: 'session' },
+      },
     },
     QuestionComposer,
   ))
