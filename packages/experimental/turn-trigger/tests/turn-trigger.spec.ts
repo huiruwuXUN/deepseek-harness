@@ -83,7 +83,6 @@ async function harness(
   const followups: UserMessage[] = []
   const warnings: string[] = []
   const target: TurnTriggerTarget = {
-    session,
     followup(message) { followups.push(message) },
   }
   const surface: TurnTriggerSurface = {
@@ -110,7 +109,7 @@ async function settle(): Promise<void> {
 function runTurn(session: Session, messages: readonly UserMessage[], end: 'completed' | 'aborted' = 'completed'): void {
   session.append('turn/start', { turn: 1 })
   for (const message of messages) session.append('user/message', message, { surfaceOp: 'append' })
-  session.append('turn/end', { turn: 1, reason: end === 'completed' ? { kind: 'completed' } : { kind: 'aborted', reason: 'cancelled' } })
+  session.append('turn/end', { turn: 1, reason: end === 'completed' ? { kind: 'completed' } : { kind: 'aborted', reason: { kind: 'user' } } })
 }
 
 describe('configuration', () => {
