@@ -33,28 +33,33 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-attachment'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
-import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ContentBlock, MessageId, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { Remote, RemoteError, TypertRemoteService, principalOf, type Principal } from '@deepseek-ai/dsh-typert-protocol'
 import {
-  rejectPrompt, validateControlRequest,
+  rejectModelSelection, rejectPrompt, validateControlRequest,
 } from './control.ts'
 import type {
   SubagentInterruptReceipt,
   SubagentPromptReceipt,
   SubagentPromptRequest,
   SubagentPromptRequestId,
+  SubagentSelectModelReceipt,
+  SubagentSelectModelRequest,
 } from './control-types.ts'
 import type {
   SubagentCapabilities,
+  SubagentCapacity,
   SubagentActivation,
   SubagentActivationSpec,
   SubagentInterruptAuthority,
+  SubagentMemberNames,
   SubagentProvider,
   SubagentRunEndInfo,
   SubagentRunInfo,
@@ -66,23 +71,27 @@ import { assertSubagentMaxDepth } from './depth.ts'
 import { createLifecycleEmitter } from './lifecycle.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
 import SubagentManager from './manager.ts'
-import { listDescendants as listSubagentDescendants } from './list-children.ts'
+import { listDescendants as listSubagentDescendants, resolveAgentPath } from './list-children.ts'
 import type { SubagentDescendantListEntry } from './list-children.ts'
 import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinition } from './projection.ts'
 import { subagentCatalogProjectionDefinition } from './catalog.ts'
+import { ROOT_AGENT_NAME } from './names.ts'
 
 export type {} from './catalog.ts'
 export type {} from './projection.ts'
 export * from './out-of-process.ts'
 export { AssistantOutputFold, finalAssistantOutput } from './assistant-output.ts'
 export { SubagentRunId } from './types.ts'
+export { ROOT_AGENT_NAME } from './names.ts'
 export type {
   ContinuableCreateRequest,
   ContinuableCreateSpec,
   SubagentCapabilities,
+  SubagentCapacity,
   SubagentActivation,
   SubagentActivationSpec,
   SubagentInterruptAuthority,
+  SubagentMemberNames,
   SubagentProvider,
   SubagentResult,
   SubagentRun,
@@ -104,7 +113,7 @@ export type {
   SubagentDescriptorData,
 } from './descriptor.ts'
 export { STRUCTURED_OUTPUT_TOOL } from './structured.ts'
-export { SubagentError } from './error.ts'
+export { SubagentError, type SubagentErrorCode } from './error.ts'
 export { assertSubagentMaxDepth, delegationDepthOf } from './depth.ts'
 export {
   appendDelegatedPolicyOverrides,
@@ -208,21 +217,27 @@ export class SubagentRuntime extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
-    await ctx.sessionProjections.register(subagentCatalogProjectionDefinition)
+    const catalogProjection = await ctx.sessionProjections.register(subagentCatalogProjectionDefinition)
     await ctx.sessionProjections.register(subagentTimingProjectionDefinition)
     const identityProjection = await ctx.sessionProjections.register(subagentIdentityProjectionDefinition)
     if (ctx.fiber.uid === null) return
     ctx.inject(['agents'], (childCtx: Context) => {
       const manager = new SubagentManager(childCtx, {
         identityOf: session => identityProjection.stateOf(session).identity,
+        catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
         emitLifecycle: this.emitLifecycle,
-      }, () => this.config.maxActiveSubagents.get())
+      }, () => this.maxActiveSubagents)
       this.manager = manager
       childCtx.effect(() => () => {
         /* v8 ignore else -- one injected binding owns the slot until its fiber disposes. */
         if (this.manager === manager) this.manager = undefined
       }, 'subagents.managerBinding()')
     })
+  }
+
+  /** Current concurrency limit shared by all descendants in each subagent tree. */
+  get maxActiveSubagents(): number {
+    return this.config.maxActiveSubagents.get()
   }
 
   /**
@@ -296,6 +311,56 @@ export class SubagentRuntime extends TypertRemoteService {
   }
 
   /**
+   * Observe the shared concurrency capacity of the caller's subagent tree.
+   * @param caller - exact live root or resident tree member.
+   * @returns occupied slots and the current limit; this observation reserves no capacity.
+   */
+  capacityOf(caller: Agent): SubagentCapacity {
+    return this.requireManager().capacityOf(caller)
+  }
+
+  /**
+   * Report the model-facing names of a live tree member and its direct creator.
+   * The root is `lead`; a descendant is the slash-separated path of names from
+   * the root, or its Session id when it or a creator below the root has no name.
+   * @param agent - exact live root or resident tree member.
+   * @returns the member's name and, for a descendant, its creator's name.
+   * @throws when the caller or its runtime owner is unavailable.
+   */
+  namesOf(agent: Agent): SubagentMemberNames {
+    return this.requireManager().namesOf(agent)
+  }
+
+  /**
+   * Resolve a model-supplied agent reference within the caller's tree. `lead`
+   * selects the root and a slash-separated path is looked up through the
+   * catalogs along it. Any other text that is not a name in the tree is
+   * returned as a Session id, because a single token can be one; a
+   * slash-separated address never is, so an unmatched path fails instead of
+   * reaching a member lookup as an unknown id. Resolution grants no authority:
+   * messaging, interruption, and assignment authorize the result.
+   * @param caller - exact live Agent whose tree root anchors the lookup.
+   * @param name - `lead`, a full name from the root, or a Session id.
+   * @param signal - cancellation forwarded to each catalog read.
+   * @returns the referenced Session id.
+   * @throws {@link SubagentError} `AGENT_NAME_NOT_FOUND` when a path names no member;
+   *   when the caller's root is unavailable; or when a catalog along the path cannot be read.
+   */
+  async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId> {
+    const root = this.rootOf(caller)
+    if (name === ROOT_AGENT_NAME) return root.id
+    const resolved = await resolveAgentPath(this.ctx, root.id, name, signal)
+    if (resolved !== undefined) return resolved
+    if (name.includes('/')) {
+      throw new SubagentError(
+        `agent name ${JSON.stringify(name)} was not found in this subagent tree; use list_agents to see the names`,
+        'AGENT_NAME_NOT_FOUND',
+      )
+    }
+    return brandString<SessionId>(name)
+  }
+
+  /**
    * Join progressing subagent tree work for its root. Idle members with parked input
    * stay resident without delaying host completion. Ordinary members return false.
    * @param root - exact live subagent tree root whose member work is awaited.
@@ -344,6 +409,28 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void {
     this.manager?.interrupt(targetSessionId, authority)
+  }
+
+  /**
+   * Record a local child's complete model choice for future steps without
+   * adding a message or changing user defaults. Selection and image admission
+   * share the child's operation order; an already prepared step retains its model.
+   * @param childId - durable continuable child Session id.
+   * @param selection - complete choice; omitted effort follows adapter defaults.
+   * @param authority - trusted user operation or exact live creation ancestor.
+   * @param signal - cancellation before selection is recorded.
+   * @returns the recorded choice after its durability barrier completes.
+   * @throws {LlmError} when the LLM runtime rejects the selected route or effort.
+   * @throws {SubagentError} when access or child availability fails;
+   * PERSISTENCE_UNCONFIRMED means the choice may have changed but durability is unknown.
+   */
+  async selectModel(
+    childId: SessionId,
+    selection: Readonly<ModelSelection>,
+    authority: SubagentInterruptAuthority,
+    signal: AbortSignal,
+  ): Promise<ModelSelection> {
+    return this.requireManager().selectModel(childId, selection, authority, signal)
   }
 
   /**
@@ -459,9 +546,48 @@ export class SubagentRuntime extends TypertRemoteService {
     try {
       this.interrupt(childSessionId, { kind: 'user' })
     } catch (error: unknown) {
-      throw new RemoteError('gateway/internal', 'subagent interrupt failed', {}, { cause: error })
+      throw new RemoteError('gateway/internal', `subagent interrupt failed: ${String(error)}`, {}, { cause: error })
     }
     return { accepted: true }
+  }
+
+  /**
+   * Select a local child's model under the caller's target-Session permission.
+   * Like Session model selection, it accepts only a model its provider lists in the
+   * current catalog. No message or global default is changed. A successful receipt
+   * confirms the child's persistence barrier; an unconfirmed failure may follow a live change.
+   * @param request - target and complete model choice; omitted effort uses adapter defaults.
+   * @param signal - caller cancellation before selection is recorded.
+   * @returns the recorded choice after confirmed persistence.
+   * @throws {RemoteError} validation, authorization, availability, cancellation,
+   * or subagent/model-selection-unconfirmed when the durable outcome is unknown.
+   */
+  @Remote({ name: 'selectModelByUser', resources: { session: request => request.childSessionId } })
+  async selectModelByUser(request: SubagentSelectModelRequest, signal: AbortSignal): Promise<SubagentSelectModelReceipt> {
+    validateControlRequest('subagent.selectModel', request)
+    const selection: ModelSelection = {
+      provider: request.provider,
+      model: request.model,
+      ...request.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) },
+    }
+    try {
+      await this.assertListedModel(selection)
+      const selected = await this.selectModel(request.childSessionId, selection, { kind: 'user' }, signal)
+      return { selected }
+    } catch (error: unknown) {
+      return rejectModelSelection(error, request.childSessionId, signal)
+    }
+  }
+
+  /** Refuse a user choice that the provider catalog does not list. */
+  private async assertListedModel(selection: ModelSelection): Promise<void> {
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) {
+      throw new SubagentError('cannot validate the selected subagent model because the LLM service is unavailable', 'MODEL_UNAVAILABLE')
+    }
+    if (!await llm.isModelInCatalog(selection.provider, selection.model)) {
+      throw new SubagentError(`provider "${selection.provider}" does not list model "${selection.model}"`, 'MODEL_UNAVAILABLE')
+    }
   }
 
   /**

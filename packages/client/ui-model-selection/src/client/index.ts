@@ -3,17 +3,18 @@
  * directory owned by ModelDirectoryResolver (`ctx.modelDirectories`). The /model popupSelect
  * contribution, the composer's named `conversation.input.model` seat, and the
  * plan review's `conversation.plan-review.model` control share
- * one Host-generation `session/modelCatalog` catalog, combine it with the Session's
- * durable model-selection projection, and submit through `session.selectModel`.
+ * one Host-generation `models/catalog` catalog, combine it with the Session's
+ * durable model-selection projection, and submit through their Session's owning Remote service.
  * A switch made in any entry is what the others show next. Failures
  * ride each entry's own retry surface (popup shell error/retry; seat menu
- * inline error; plan review toast) without forking the state. Addressed
- * subagent sessions expose none of them because those Agent-bound RPCs would
- * activate persisted history outside the direct-parent continuation path.
+ * inline error; plan review toast) without forking the state. Continuable
+ * subagents use the same entries with their own Session id; one-shot and
+ * external addressed children stay read-only.
  */
 // Type-only: the carrier types, the forwarded Host-event face and the ctx.remote merge.
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { CommandUiContract, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 // Type-only: pulls the ui-conversation SlotMap merge (the input.model seat).
@@ -24,9 +25,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-user-questions/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ModelDirectoryState } from './directory.ts'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { modelSelectable, type ModelDirectoryState } from './directory.ts'
 import { ModelDirectoryResolver } from './service.ts'
 import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
@@ -40,7 +41,7 @@ export { ModelDirectoryResolver } from './service.ts'
 export type { ModelLabelOwner, ModelSelectInjected } from './slots.ts'
 export type { ModelKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The model selection surfaces' copy (/model popup, composer seat, plan review). */
     model: ModelKey
@@ -107,8 +108,11 @@ function selectionOf(state: ModelDirectoryState, id: string): ModelSelection | u
 /** Dictionary namespace owned by this plugin. */
 const NS = 'model'
 
-/** Required services: the contribution registry, the seat's slot registry, locale, and the service's own faces. */
-export const inject = ['commandUi', 'locale', 'sessions', 'slots', 'remote', 'remote.session']
+/**
+ * Required services: the contribution registry, the seat's slot registry, locale, the service's own faces, and the
+ * `uiResponsive` owner of the seat's `useMobile` prop.
+ */
+export const inject = ['commandUi', 'locale', 'sessions', 'slots', 'remote', 'remote.session', 'remote.models', 'remote.subagents', 'uiResponsive']
 
 /**
  * Client plugin body: mount ModelDirectoryResolver, register the `model` dictionaries,
@@ -130,28 +134,28 @@ export function apply(ctx: ClientContext): void {
     const command = scope.get('commandUi') as CommandUiContract
     const models = scope.modelDirectories
     const sessions = scope.sessions
+    const available = (sessionId: SessionId): boolean => modelSelectable(sessions.subagentAddress(sessionId))
     scope.effect(() => command.register({
       name: 'model',
       label: () => t('command.label'),
       description: () => t('command.description'),
       icon: IconDataOutlineRegular,
-      available: session => sessions.subagentAddress(session.sessionId) === undefined,
+      available: session => available(session.sessionId),
       ui: {
         kind: 'popupSelect',
-        searchMode: 'fuzzy-label',
         searchLabels: () => ({
           placeholder: t('search.placeholder'),
           empty: t('empty.models'),
           noResults: t('search.empty'),
         }),
         options: async (session) => {
-          if (sessions.subagentAddress(session.sessionId) !== undefined) {
+          if (!available(session.sessionId)) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
           }
           return optionsOf(await models.directoryFor(session.sessionId).load(), t)
         },
         onSelect: async (option, session) => {
-          if (sessions.subagentAddress(session.sessionId) !== undefined) {
+          if (!available(session.sessionId)) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
           }
           const directory = models.directoryFor(session.sessionId)
@@ -179,10 +183,11 @@ export function apply(ctx: ClientContext): void {
       children: {
         'conversation.input.model.label': { kind: 'single', scope: 'session', inline: true },
         'conversation.input.model.options': { kind: 'list', scope: 'session' },
+        'conversation.input.model.pane': { kind: 'keyed', scope: 'session' },
       },
       inject: (sessionId): ModelSelectInjected => {
         const directory = models.directoryFor(sessionId)
-        const available = sessions.subagentAddress(sessionId) === undefined
+        const available = modelSelectable(sessions.subagentAddress(sessionId))
         return {
           available,
           directory: directory.store,
@@ -210,7 +215,7 @@ export function apply(ctx: ClientContext): void {
       locale: NS,
       inject: (sessionId): PlanReviewModelInjected => {
         const directory = models.directoryFor(sessionId)
-        const available = sessions.subagentAddress(sessionId) === undefined
+        const available = modelSelectable(sessions.subagentAddress(sessionId))
         return {
           available,
           load: () => {
