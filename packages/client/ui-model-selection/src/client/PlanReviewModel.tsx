@@ -8,16 +8,16 @@
  * reports itself through the owner, which keeps the review's approval disabled
  * until the new selection is recorded.
  */
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   IconChevronDownOutlineRegular, IconWarningOutlineRegular, Menu, StateDot, Toast,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: pulls the question package's plan-review SlotMap declaration.
 import type {} from '@deepseek-ai/dsh-client-ui-user-questions/client'
 import type { ModelDirectoryState } from './directory.ts'
@@ -119,14 +119,20 @@ export function PlanReviewModel({
     return { items, selections }
   }, [state.groups, state.failures, state.status, t])
 
-  if (!available) return null
-
-  const report = (text: string): void => {
+  const report = useCallback((text: string): void => {
     toastSeq.current += 1
     setToast({ seq: toastSeq.current, text })
-  }
+  }, [])
 
-  const choose = (id: string): void => {
+  const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const clearToast = useCallback((): void => { setToast(null) }, [])
+  const toggleMenu = useCallback((): void => {
+    if (open) { setOpen(false); return }
+    load()
+    setOpen(true)
+  }, [load, open])
+
+  const choose = useCallback((id: string): void => {
     setOpen(false)
     const selection = menu.selections.get(id)
     /* v8 ignore next -- provider and status label rows are non-interactive, so
@@ -146,7 +152,9 @@ export function PlanReviewModel({
         report(t('error.action', { message: cause instanceof Error ? cause.message : String(cause) }))
       },
     ).finally(() => { onPendingChange(false) })
-  }
+  }, [menu.selections, onPendingChange, report, select, state.current, t])
+
+  if (!available) return null
 
   return (
     <div className={css.root}>
@@ -155,7 +163,7 @@ export function PlanReviewModel({
         items={menu.items}
         selectedId={selectedId}
         onSelect={choose}
-        onClose={() => { setOpen(false) }}
+        onClose={closeMenu}
         side="top"
         align="end"
         portal
@@ -170,11 +178,7 @@ export function PlanReviewModel({
             aria-busy={busy}
             title={t('plan.tooltip')}
             disabled={busy}
-            onClick={() => {
-              if (open) { setOpen(false); return }
-              load()
-              setOpen(true)
-            }}
+            onClick={toggleMenu}
           >
             <span className={css.label}>{t('plan.trigger', { model: label })}</span>
             {busy
@@ -192,7 +196,7 @@ export function PlanReviewModel({
           key={toast.seq}
           text={toast.text}
           icon={<IconWarningOutlineRegular />}
-          onDone={() => { setToast(null) }}
+          onDone={clearToast}
         />
       )}
     </div>

@@ -54,7 +54,7 @@
       "path": "../ui-slots"
     },
     {
-      "path": "../ui-user-questions"
+      "path": "../ui-user-questions/tsconfig.client.json"
     },
     {
       "path": "../../core/session"

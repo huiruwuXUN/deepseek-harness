@@ -4,16 +4,15 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import CommandRuntime, { type CommandSubmitAttachment } from '@deepseek-ai/dsh-commands'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import PlanModeController from '@deepseek-ai/dsh-plan-mode'
 import AskModeController, { askProjectionDefinition, resolveConfig } from '../src/index.ts'
 import type { AskModeConfig } from '../src/index.ts'
 import type { AskUnitState } from '../src/types.ts'
-
-const testToolSignal = new AbortController().signal
-const TEST_MODEL_SELECTION = { provider: 'test', model: 'test' }
 
 const TEST_ASK_SECTION = 'Test ask mode instructions.'
 const ASK_CONFIG = { section: TEST_ASK_SECTION } satisfies AskModeConfig
@@ -100,8 +99,7 @@ function noticeTexts(agent: Agent): string[] {
 }
 
 async function assembleFor(ctx: Context, agent: Agent) {
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: TEST_MODEL_SELECTION, signal: testToolSignal })
-  return ctx.systemPrompt.assemble({ agent, scope: agent, toolSet })
+  return ctx.systemPrompt.assemble({ agent, scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) })
 }
 
 function sectionText(assembly: { sections: { name: string; text: string }[] }): string | undefined {
@@ -163,9 +161,15 @@ describe('resolveConfig', () => {
   })
 })
 
+async function memoryContext(): Promise<Context> {
+  const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  return ctx
+}
+
 describe('foldAskMode', () => {
-  it('folds an empty log to inactive and takes the last ask/mode otherwise', () => {
-    const session = Session.create(SessionId('fold'))
+  it('folds an empty log to inactive and takes the last ask/mode otherwise', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: SessionId('fold') })
     expect(foldAskMode(session.snapshotEvents())).toBe(false)
     session.append('ask/mode', { active: true })
     session.append('ask/mode', { active: false })
@@ -399,9 +403,7 @@ describe('the soft layer', () => {
 
   it('leaves an agent-less assembly untouched', async () => {
     const { ctx } = await harness()
-    const agent = await makeAgent(ctx)
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: TEST_MODEL_SELECTION, signal: testToolSignal })
-    const assembly = await ctx.systemPrompt.assemble({ toolSet })
+    const assembly = await ctx.systemPrompt.assemble()
     expect(sectionText(assembly)).toBe('')
   })
 

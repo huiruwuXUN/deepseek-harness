@@ -6,7 +6,8 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import PlanModeController from '@deepseek-ai/dsh-plan-mode'
-import { CommandId } from '@deepseek-ai/dsh-commands/brand'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import AskModeController from '@deepseek-ai/dsh-ask-mode'
 
 interface Bench {
@@ -35,7 +36,7 @@ async function harness(withAskMode: boolean, withPlanMode = false): Promise<Benc
 
 /** Append one logged /ask selection record (the executor's command/run shape). */
 function runAskCommand(session: Session, args: string, index: number): CommandId {
-  const commandId = CommandId(`ask-proj-${String(index)}`)
+  const commandId = brandString<CommandId>(`ask-proj-${String(index)}`)
   session.append('command/run', {
     commandId,
     name: 'ask',
@@ -86,11 +87,11 @@ describe('ask projection unit', () => {
     const bench = await harness(true)
     commitAskMode(bench.session, true, 0)
     bench.session.append('command/run', {
-      commandId: CommandId('other-1'), name: 'compact', args: '', source: { kind: 'user' },
+      commandId: brandString<CommandId>('other-1'), name: 'compact', args: '', source: { kind: 'user' },
     })
     expect(bench.values().ask).toEqual({ active: true, pending: false })
     bench.session.append('command/run', {
-      commandId: CommandId('ask-no-input'), name: 'ask', source: { kind: 'user' },
+      commandId: brandString<CommandId>('ask-no-input'), name: 'ask', source: { kind: 'user' },
     })
     expect(bench.values().ask).toEqual({ active: true, pending: false })
     runAskCommand(bench.session, ' off', 1)

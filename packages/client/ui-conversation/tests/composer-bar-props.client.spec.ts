@@ -13,6 +13,7 @@ it('accepts props supplied by existing composer bar registrations', () => {
     'conversation.composer.dock': { kind: 'list', scope: 'session' },
     'conversation.input.activity': { kind: 'single', scope: 'session' },
     'conversation.input.attachments': { kind: 'single', scope: 'session-maybe' },
+    'conversation.input.ask': { kind: 'single', scope: 'session' },
     'conversation.input.left': { kind: 'list', scope: 'session' },
     'conversation.input.model': { kind: 'single', scope: 'session' },
     'conversation.input.overlay': { kind: 'list', scope: 'session' },

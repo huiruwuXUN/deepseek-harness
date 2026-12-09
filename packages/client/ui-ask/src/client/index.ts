@@ -16,7 +16,7 @@ import { en, ja, es, fr, de, ru, pt, zh, type AskKey } from './locales.ts'
 
 export type { AskKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The composer ask chip's copy. */
     ask: AskKey

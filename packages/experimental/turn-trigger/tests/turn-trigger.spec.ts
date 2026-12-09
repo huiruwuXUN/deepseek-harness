@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as turnTrigger from '../src/index.ts'
 import { MAX_MATCHED_TEXT_CHARS } from '../src/index.ts'
 import { Config, resolveTurnTriggers } from '../src/config.ts'
@@ -79,7 +81,8 @@ async function harness(
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
-  const session = ctx.sessions.create(SessionId(`turn-trigger-${contexts.length}`))
+  await ctx.plugin(MemorySessionDataService)
+  const session = await createLiveSession(ctx, { id: SessionId(`turn-trigger-${contexts.length}`) })
   const followups: UserMessage[] = []
   const warnings: string[] = []
   const target: TurnTriggerTarget = {
@@ -274,7 +277,8 @@ describe('plugin composition', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
-    const session = ctx.sessions.create(SessionId('plugin'))
+    await ctx.plugin(MemorySessionDataService)
+    const session = await createLiveSession(ctx, { id: SessionId('plugin') })
     const followups: UserMessage[] = []
     ctx.provide('agents', { get: (id: SessionId) => id === session.id ? { session, followup: (m: UserMessage) => { followups.push(m) } } : undefined })
     await ctx.plugin(turnTrigger, { rules: [PLAN_RULE] })
@@ -286,7 +290,8 @@ describe('plugin composition', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
-    const session = ctx.sessions.create(SessionId('inert'))
+    await ctx.plugin(MemorySessionDataService)
+    const session = await createLiveSession(ctx, { id: SessionId('inert') })
     ctx.provide('agents', { get: () => undefined })
     await ctx.plugin(turnTrigger, {})
     runTurn(session, [human(PLAN_PATH)])

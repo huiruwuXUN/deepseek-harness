@@ -21,7 +21,13 @@
       "path": "../../core/session"
     },
     {
+      "path": "../../core/session-store"
+    },
+    {
       "path": "../../core/agent"
+    },
+    {
+      "path": "../../test-support/agent-loop-testkit"
     }
   ]
 }
